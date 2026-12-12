@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>AR Trace</title>
+<style>
+:root{--acc:#ff7a1a;--ink:#fff;--glass:rgba(16,20,28,.78)}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:#000;color:var(--ink);font:16px/1.4 -apple-system,system-ui,sans-serif;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+#stage{position:fixed;inset:0;overflow:hidden}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#ov{position:absolute;left:50%;top:50%;width:80vw;max-width:none;transform-origin:center;pointer-events:none;will-change:transform,opacity}
+#grid{position:absolute;inset:0;pointer-events:none;display:none;background-image:linear-gradient(rgba(255,255,255,.35) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.35) 1px,transparent 1px);background-size:25% 25%}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:32px;text-align:center;background:#10141c;z-index:5}
+#start h1{font-size:40px;line-height:1.05}
+#start p{max-width:30em;opacity:.8}
+button,label.btn{font:600 15px -apple-system,system-ui,sans-serif;color:#fff;background:rgba(255,255,255,.14);border:0;border-radius:12px;min-height:44px;padding:0 14px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+button.on{background:var(--acc)}
+.big{background:var(--acc);font-size:18px;padding:0 28px;min-height:54px}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:12px 12px calc(12px + env(safe-area-inset-bottom));background:var(--glass);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:flex;flex-direction:column;gap:10px;z-index:3;transition:transform .25s}
+#bar.hide{transform:translateY(110%)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row>*{flex:1 1 0}
+.sl{display:flex;align-items:center;gap:10px;font-size:13px}
+.sl span{width:64px}
+input[type=range]{flex:1;accent-color:var(--acc);height:32px}
+#tip{position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:var(--glass);padding:8px 14px;border-radius:20px;font-size:13px;z-index:3;white-space:nowrap;transition:opacity .4s}
+#lockbtn{position:fixed;top:calc(12px + env(safe-area-inset-top));right:12px;z-index:4;display:none;background:var(--glass)}
+#err{color:#ffb38a;font-size:14px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="cam" playsinline muted autoplay></video>
+  <img id="ov" alt="">
+  <div id="grid"></div>
+</div>
+
+<div id="start">
+  <h1>AR Trace</h1>
+  <p>Prop your phone above the canvas, pick a picture, and trace it while you watch the screen.</p>
+  <button class="big" id="go">Start camera</button>
+  <p id="err"></p>
+</div>
+
+<div id="tip">Drag to move · pinch to resize and rotate</div>
+<button id="lockbtn">Unlock</button>
+
+<div id="bar">
+  <div class="row">
+    <label class="btn" for="pick">Choose picture</label>
+    <input type="file" id="pick" accept="image/*" hidden>
+    <button id="lines">Lines</button>
+    <button id="flip">Mirror</button>
+    <button id="gridb">Grid</button>
+  </div>
+  <div class="sl"><span>Opacity</span><input type="range" id="op" min="0" max="100" value="50"></div>
+  <div class="row">
+    <button id="reset">Reset</button>
+    <button id="freeze">Freeze cam</button>
+    <button id="lock">Lock &amp; hide</button>
+  </div>
+</div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const cam=$('cam'),ov=$('ov'),bar=$('bar'),tip=$('tip');
+let st={x:0,y:0,s:1,r:0,f:1},locked=false,lines=false,orig=null,edge=null,stream=null,wake=null;
+
+function draw(){ov.style.transform=`translate(-50%,-50%) translate(${st.x}px,${st.y}px) rotate(${st.r}rad) scale(${st.s*st.f},${st.s})`;}
+draw();
+
+async function startCam(){
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
+    cam.srcObject=stream;await cam.play();
+    $('start').style.display='none';
+    keepAwake();
+    setTimeout(()=>tip.style.opacity=0,4000);
+  }catch(e){
+    $('err').textContent=location.protocol==='https:'?'Camera blocked: allow camera access for this site in Settings › Safari › Camera, then reload.':'The camera only works when this page is opened from an https:// address (see the setup steps).';
+  }
+}
+$('go').onclick=startCam;
+
+async function keepAwake(){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&stream)keepAwake()});
+
+$('pick').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  const url=URL.createObjectURL(f),im=new Image();
+  im.onload=()=>{orig=url;edge=null;lines=false;$('lines').classList.remove('on');ov.src=url;ov.style.filter='';};
+  im.src=url;
+};
+
+function makeEdges(){
+  const im=new Image();
+  return new Promise(res=>{im.onload=()=>{
+    const k=Math.min(1,1400/Math.max(im.width,im.height)),w=Math.round(im.width*k),h=Math.round(im.height*k);
+    const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');
+    x.drawImage(im,0,0,w,h);const d=x.getImageData(0,0,w,h),p=d.data,g=new Float32Array(w*h);
+    for(let i=0;i<w*h;i++)g[i]=.3*p[i*4]+.59*p[i*4+1]+.11*p[i*4+2];
+    const o=x.createImageData(w,h),q=o.data;
+    for(let yy=1;yy<h-1;yy++)for(let xx=1;xx<w-1;xx++){
+      const i=yy*w+xx;
+      const gx=-g[i-w-1]-2*g[i-1]-g[i+w-1]+g[i-w+1]+2*g[i+1]+g[i+w+1];
+      const gy=-g[i-w-1]-2*g[i-w]-g[i-w+1]+g[i+w-1]+2*g[i+w]+g[i+w+1];
+      const m=Math.min(255,Math.hypot(gx,gy));
+      const a=m>60?255:m>30?(m-30)*8:0;
+      q[i*4]=q[i*4+1]=q[i*4+2]=0;q[i*4+3]=a;
+    }
+    x.putImageData(o,0,0);c.toBlob(b=>res(URL.createObjectURL(b)));
+  };im.src=orig;});
+}
+$('lines').onclick=async()=>{
+  if(!orig)return;
+  lines=!lines;$('lines').classList.toggle('on',lines);
+  if(lines){if(!edge)edge=await makeEdges();ov.src=edge;ov.style.filter='invert(1) drop-shadow(0 0 1px #000)';}
+  else{ov.src=orig;ov.style.filter='';}
+};
+
+$('op').oninput=e=>ov.style.opacity=e.target.value/100;ov.style.opacity=.5;
+$('flip').onclick=()=>{st.f*=-1;$('flip').classList.toggle('on',st.f<0);draw();};
+$('gridb').onclick=()=>{const g=$('grid'),on=g.style.display!=='block';g.style.display=on?'block':'none';$('gridb').classList.toggle('on',on);};
+$('reset').onclick=()=>{st={x:0,y:0,s:1,r:0,f:st.f};draw();};
+$('freeze').onclick=()=>{
+  if(!stream)return;const fr=!cam.paused;
+  fr?cam.pause():cam.play();$('freeze').classList.toggle('on',fr);$('freeze').textContent=fr?'Unfreeze':'Freeze cam';
+};
+$('lock').onclick=()=>{locked=true;bar.classList.add('hide');$('lockbtn').style.display='inline-flex';};
+$('lockbtn').onclick=()=>{locked=false;bar.classList.remove('hide');$('lockbtn').style.display='none';};
+
+// gestures: 1 finger move, 2 fingers pinch + rotate + move
+const pts=new Map();let prev=null;
+const stage=$('stage');
+function snap(){const a=[...pts.values()];if(a.length===1)return{x:a[0].x,y:a[0].y};
+  if(a.length>=2){const[p,q]=a;return{x:(p.x+q.x)/2,y:(p.y+q.y)/2,d:Math.hypot(q.x-p.x,q.y-p.y),a:Math.atan2(q.y-p.y,q.x-p.x)}}return null;}
+stage.addEventListener('pointerdown',e=>{if(locked)return;stage.setPointerCapture(e.pointerId);pts.set(e.pointerId,{x:e.clientX,y:e.clientY});prev=snap();});
+stage.addEventListener('pointermove',e=>{
+  if(locked||!pts.has(e.pointerId))return;
+  pts.set(e.pointerId,{x:e.clientX,y:e.clientY});const n=snap();if(!n||!prev)return;
+  st.x+=n.x-prev.x;st.y+=n.y-prev.y;
+  if(n.d&&prev.d){st.s=Math.max(.05,Math.min(20,st.s*n.d/prev.d));st.r+=n.a-prev.a;}
+  prev=n;draw();
+});
+const up=e=>{pts.delete(e.pointerId);prev=snap();};
+stage.addEventListener('pointerup',up);stage.addEventListener('pointercancel',up);
+document.addEventListener('gesturestart',e=>e.preventDefault());
+}
+</script>
+</body>
+</html>
